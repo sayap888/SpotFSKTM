@@ -1,0 +1,10 @@
+{
+  "description": "Helps UM FCSIT students find less crowded study spaces with live occupancy updates, interactive maps, and rewards for sharing verified reports.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
