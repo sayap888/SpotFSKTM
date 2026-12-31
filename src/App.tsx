@@ -193,24 +193,58 @@ const publicZone=(i:number)=>activeZone(i)&&!isLab(i)
 const isComputerLab=(i:number)=>isLab(i)&&labInfo[i-labStart].kind==='lab'
 const bookings:number[][][][]=[[[[8,14],[15,16]],[[8,16],[18,21]],[[10,11],[12,17],[18,21]],[[9,12],[14,16]],[[9,11]]],[[],[[11,12]],[[8,10],[11,12]],[[10,12]],[]],[[[14,18]],[[8,10],[11,16]],[[12,16]],[[10,12]],[]],[[[8,14],[15,16]],[[8,16],[18,21]],[[8,12],[14,17]],[[9,12],[14,16]],[]],[[[8,14]],[[8,17]],[[10,12],[14,17]],[[8,12],[14,16]],[]],[[[9,11],[14,16]],[[10,12]],[[9,12]],[[10,12],[14,16]],[]],[[[10,12]],[[14,16]],[[10,12],[14,16]],[[9,11]],[]],[[[8,10]],[[10,12],[14,16]],[[9,11]],[[10,12]],[]],[[],[[8,17]],[],[[10,11]],[]],[[[10,12]],[[14,16]],[[10,12]],[[14,16]],[]],[[[10,17]],[[8,16],[18,21]],[[8,10],[11,12],[14,19]],[[9,12],[14,16]],[[10,12]]],[[[10,14]],[[11,12]],[[8,13],[18,21]],[[9,12],[14,15]],[]],[[[8,16]],[[8,10],[12,18]],[[8,12],[14,21]],[[8,12],[14,16]],[[9,11]]],[[[8,10],[12,16]],[[8,10],[12,18]],[[8,10],[12,14],[15,21]],[[8,12],[14,17]],[[10,12]]],[[],[],[],[],[]],[[[9,12],[14,16]],[[10,12],[14,17]],[[9,11],[14,16]],[[10,12],[14,16]],[]],[[[10,12],[14,17]],[[9,12],[14,16]],[[10,12],[14,17]],[[9,12],[14,16]],[]]]
 const days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun']
+// Kuala Lumpur public holidays, including published replacement holidays (2026–2027).
+// Update annually and when the government announces changes to religious dates.
+// Sources: https://publicholidays.com.my/kuala-lumpur/ ; https://www.kabinet.gov.my/
+const holidayDates=new Set([
+ '2026-01-01','2026-02-01','2026-02-02','2026-02-03','2026-02-17','2026-02-18','2026-03-07','2026-03-20','2026-03-21','2026-03-22','2026-03-23','2026-05-01','2026-05-27','2026-05-31','2026-06-01','2026-06-02','2026-06-17','2026-08-25','2026-08-31','2026-09-16','2026-11-08','2026-11-09','2026-12-25',
+ '2027-01-01','2027-01-22','2027-02-01','2027-02-06','2027-02-07','2027-02-08','2027-02-24','2027-03-10','2027-03-11','2027-05-01','2027-05-17','2027-05-20','2027-06-06','2027-06-07','2027-06-08','2027-08-15','2027-08-16','2027-08-31','2027-09-16','2027-10-28','2027-12-25'
+])
 function malaysiaTime(date=new Date()){
- const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kuala_Lumpur',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date)
- return {day:days.indexOf(parts.find(p=>p.type==='weekday')?.value??''),hour:Number(parts.find(p=>p.type==='hour')?.value??0)+Number(parts.find(p=>p.type==='minute')?.value??0)/60}
+ const local=new Date(date.getTime()+8*3600000)
+ return {date:local.toISOString().slice(0,10),day:(local.getUTCDay()+6)%7,hour:local.getUTCHours()+local.getUTCMinutes()/60}
 }
-type LabStatus='In class'|'No scheduled class'|'Outside timetable'
-function labStatus(i:number,day:number,hour:number):LabStatus{
- if(day<0||day>4||hour<8||hour>=22)return 'Outside timetable'
+const closesAt=(i:number)=>zones[i].name==='Embun Cafe'?17:18
+function closure(i:number,t=malaysiaTime()):string|null{
+ if(holidayDates.has(t.date))return 'Public holiday'
+ if(t.day>=5)return 'Weekend'
+ if(t.hour<8||t.hour>=closesAt(i))return 'Outside opening hours'
+ return null
+}
+type LabStatus='In class'|'No scheduled class'|'Closed'
+function labStatus(i:number,day:number,hour:number,date?:string):LabStatus{
+ if((date&&holidayDates.has(date))||day<0||day>4||hour<8||hour>=closesAt(i))return 'Closed'
  const slots=bookings[i-labStart][day]
  return slots.some(([a,b])=>hour>=a&&hour<b)?'In class':'No scheduled class'
 }
+function currentLabStatus(i:number,t=malaysiaTime()):LabStatus{return labStatus(i,t.day,t.hour,t.date)}
 const labColor=(status:LabStatus)=>status==='In class'?'#ffa1a8':status==='No scheduled class'?'#78e4b1':'#b9b0cd'
-function LabBadge({zone,date=new Date()}:{zone:number;date?:Date}){const t=malaysiaTime(date),status=labStatus(zone,t.day,t.hour);return <span className="rounded-full border border-current/20 px-2 py-1 text-xs font-bold" style={{color:labColor(status)}}>{status}</span>}
+function LabBadge({zone,date=new Date()}:{zone:number;date?:Date}){const status=currentLabStatus(zone,malaysiaTime(date));return <span className="rounded-full border border-current/20 px-2 py-1 text-xs font-bold" style={{color:labColor(status)}}>{status}</span>}
+function effectiveLevel(spot:Update,t=malaysiaTime()):Level{
+ // Today's actual reports take precedence over the weekday forecast.
+ if(t.day!==4||(spot.time>0&&spot.contributor&&malaysiaTime(new Date(spot.time)).date===t.date))return spot.level
+ return spot.level==='Crowded'?'Moderate':'Low'
+}
+function crowdPercent(spot:Update,t=malaysiaTime()):number{
+ const level=effectiveLevel(spot,t)
+ return t.day===4&&!(spot.time>0&&spot.contributor&&malaysiaTime(new Date(spot.time)).date===t.date)?Math.round(occupancy[spot.level]*0.55):occupancy[level]
+}
+function SpotBadge({spot}:{spot:Update}){
+ return closure(spot.zone)?<span className="rounded-full border border-current/20 px-2 py-1 text-xs font-bold text-muted">Closed</span>:isLab(spot.zone)?<LabBadge zone={spot.zone}/>:<Status level={effectiveLevel(spot)}/>
+}
+function weekDate(day:number,t=malaysiaTime()){return new Date(Date.parse(t.date+'T00:00:00Z')+(day-t.day)*86400000).toISOString().slice(0,10)}
+function predictedCrowd(zone:number,day:number,hour:number):number{
+ if(hour<8||hour>=closesAt(zone)||holidayDates.has(weekDate(day)))return 0
+ const baseline=hour===8?18:zones[zone].bars[Math.min(hour-9,zones[zone].bars.length-1)]
+ const weekday=Math.max(10,Math.min(98,baseline+((day*7+zone*3+hour*5)%13-6)))
+ return day===4?Math.round(Math.min(weekday,baseline)*0.55):weekday
+}
 function LabSchedule({zone}:{zone:number}){
  const current=malaysiaTime(),[day,setDay]=useState(Math.min(Math.max(current.day,0),4))
  const blocks:{start:number;end:number;status:LabStatus}[]=[]
- for(let h=8;h<22;h++){const status=labStatus(zone,day,h),last=blocks[blocks.length-1];if(last?.status===status)last.end=h+1;else blocks.push({start:h,end:h+1,status})}
+ for(let h=8;h<closesAt(zone);h++){const status=labStatus(zone,day,h,weekDate(day)),last=blocks[blocks.length-1];if(last?.status===status)last.end=h+1;else blocks.push({start:h,end:h+1,status})}
  const fmt=(h:number)=>String(h).padStart(2,'0')+':00'
- return <section className="mt-4 rounded-xl bg-[#422c80] p-3 space-y-3"><h3 className="font-bold">Weekly availability (MYT)</h3><div className="grid grid-cols-5 gap-1">{days.slice(0,5).map((d,i)=><button key={d} type="button" aria-pressed={day===i} className={'rounded-lg px-1 py-2 text-xs font-bold '+(day===i?'bg-lavender text-[#251640]':'bg-black/20 text-white')} onClick={()=>setDay(i)}>{d}</button>)}</div>{blocks.map(b=><div key={b.start} className="flex justify-between items-center gap-2 text-xs"><span>{fmt(b.start)}–{fmt(b.end)}</span><b style={{color:labColor(b.status)}}>{b.status}</b></div>)}</section>
+ return <section className="mt-4 rounded-xl bg-[#422c80] p-3 space-y-3"><h3 className="font-bold">Weekly availability (MYT)</h3><p className="text-xs">8:00 AM – 6:00 PM</p><div className="grid grid-cols-5 gap-1">{days.slice(0,5).map((d,i)=><button key={d} type="button" aria-pressed={day===i} className={'rounded-lg px-1 py-2 text-xs font-bold '+(day===i?'bg-lavender text-[#251640]':'bg-black/20 text-white')} onClick={()=>setDay(i)}>{d}</button>)}</div>{blocks.map(b=><div key={b.start} className="flex justify-between items-center gap-2 text-xs"><span>{fmt(b.start)}–{fmt(b.end)}</span><b style={{color:labColor(b.status)}}>{b.status}</b></div>)}</section>
 }
 const defaultZone = zones.findIndex(zone => zone.name === 'Foyer A')
 type Result = 'Verified' | 'Unverified' | 'Pending' | 'Check-in'
@@ -245,8 +279,9 @@ const initialHistory: Update[] = [
 ]
 function freeSeats(spot:Update):number|null{
  const cap=zones[spot.zone].capacity
- if(isLab(spot.zone)){const t=malaysiaTime(),status=labStatus(spot.zone,t.day,t.hour);if(status==='Outside timetable')return null;if(status==='In class')return 0;if(spot.time===0)return cap}
- return cap-Math.round(cap*occupancy[spot.level]/100)
+ if(closure(spot.zone))return 0
+ if(isLab(spot.zone)){if(currentLabStatus(spot.zone)==='In class')return 0;if(spot.time===0)return cap}
+ return cap-Math.round(cap*crowdPercent(spot)/100)
 }
 const relative = (time: number) => {
   const mins = Math.max(0, Math.floor((Date.now() - time) / 60_000))
@@ -291,13 +326,13 @@ function CampusMap({ spots, selected, onSelect, full = false, matches = zones.ma
       </g>
     </svg>
     <div className="pointer-events-none absolute top-3 left-3 rounded-lg border border-white/50 bg-[#ebe1fb] px-2.5 py-1 text-xs font-extrabold text-[#4c336e]">FSKTM CAMPUS</div>
-    {zones.map((zone,i)=>({zone,i})).filter(({i})=>publicZone(i)).map(({zone,i}) => <button key={zone.name} type="button" aria-label={`${zone.name}, ${spots[i].level} crowd`} aria-pressed={selected === i} disabled={!matches.includes(i)} onClick={() => onSelect(i)} className={`group absolute flex min-h-11 min-w-11 -translate-x-1/2 items-center gap-0.5 rounded-xl focus-visible:z-10 focus-visible:outline-[#291646] ${zone.labelAbove ? 'mt-3 -translate-y-full flex-col-reverse justify-start' : '-mt-3 flex-col justify-start'} ${selected === i ? 'z-10' : ''}`} style={{ left: `${zone.x / 310 * 100}%`, top: `${zone.y / 380 * 100}%`, opacity: matches.includes(i) ? 1 : 0.25 }}>
-      <span className={`grid size-6 shrink-0 place-items-center rounded-full border border-[#402968] text-[#262037] shadow-sm transition-transform group-hover:scale-110 ${selected === i ? 'ring-2 ring-white' : ''}`} style={{ background: colors[spots[i].level] }}><Icon name="pin" size={15} /></span>
+    {zones.map((zone,i)=>({zone,i})).filter(({i})=>publicZone(i)).map(({zone,i}) => <button key={zone.name} type="button" aria-label={`${zone.name}, ${closure(i)?'Closed':effectiveLevel(spots[i])+' crowd'}`} aria-pressed={selected === i} disabled={!matches.includes(i)} onClick={() => onSelect(i)} className={`group absolute flex min-h-11 min-w-11 -translate-x-1/2 items-center gap-0.5 rounded-xl focus-visible:z-10 focus-visible:outline-[#291646] ${zone.labelAbove ? 'mt-3 -translate-y-full flex-col-reverse justify-start' : '-mt-3 flex-col justify-start'} ${selected === i ? 'z-10' : ''}`} style={{ left: `${zone.x / 310 * 100}%`, top: `${zone.y / 380 * 100}%`, opacity: matches.includes(i) ? 1 : 0.25 }}>
+      <span className={`grid size-6 shrink-0 place-items-center rounded-full border border-[#402968] text-[#262037] shadow-sm transition-transform group-hover:scale-110 ${selected === i ? 'ring-2 ring-white' : ''}`} style={{ background: closure(i)?'#b9b0cd':colors[effectiveLevel(spots[i])] }}><Icon name="pin" size={15} /></span>
       <span className={`whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs leading-4 font-extrabold shadow-sm ${zone.name === 'Foyer B' ? '-translate-x-3' : ''} ${selected === i ? 'bg-[#402568] text-white' : 'bg-[#f6efff] text-[#321b51]'}`}>{zone.name}</span>
     </button>)}
     {(['A','B'] as const).map(block=>{const ids=blockIds(block),count=ids.filter(i=>matches.includes(i)).length;return <button key={block} type="button" aria-pressed={blockView===block} onClick={()=>setBlockView(prev=>prev===block?null:block)} className="absolute rounded-lg bg-[#402968] px-3 py-2 text-xs font-bold text-white shadow-md" style={{left:block==='A'?'58%':'8%',bottom:'5%',opacity:count?1:.4}}>Block {block} · {count}/{ids.length} <span aria-hidden="true">⌄</span></button>})}
   </div>
-  {blockView&&<section className="bg-[#2b233a] p-3"><div className="mb-2 flex items-center justify-between"><b className="text-sm">Block {blockView}</b><button type="button" aria-label="Close block" className="text-lavender p-2" onClick={()=>setBlockView(null)}><Icon name="close" size={16}/></button></div><div className="grid grid-cols-3 gap-2">{blockIds(blockView).map(i=><button key={i} type="button" disabled={!matches.includes(i)} aria-pressed={selected===i} onClick={()=>onSelect(i)} className={'flex items-center gap-1 rounded-lg border border-edge bg-panel px-2 py-3 text-xs font-bold '+(matches.includes(i)?'':'opacity-30 ')+(selected===i?'ring-2 ring-lavender':'')}><span className="size-2 shrink-0 rounded-full" style={{background:labColor(labStatus(i,malaysiaTime().day,malaysiaTime().hour))}}/>{labInfo[i-labStart].code}</button>)}</div></section>}
+  {blockView&&<section className="bg-[#2b233a] p-3"><div className="mb-2 flex items-center justify-between"><b className="text-sm">Block {blockView}</b><button type="button" aria-label="Close block" className="text-lavender p-2" onClick={()=>setBlockView(null)}><Icon name="close" size={16}/></button></div><div className="grid grid-cols-3 gap-2">{blockIds(blockView).map(i=><button key={i} type="button" disabled={!matches.includes(i)} aria-pressed={selected===i} onClick={()=>onSelect(i)} className={'flex items-center gap-1 rounded-lg border border-edge bg-panel px-2 py-3 text-xs font-bold '+(matches.includes(i)?'':'opacity-30 ')+(selected===i?'ring-2 ring-lavender':'')}><span className="size-2 shrink-0 rounded-full" style={{background:labColor(currentLabStatus(i))}}/>{labInfo[i-labStart].code}</button>)}</div></section>}
   </div>
 }
 
@@ -306,15 +341,16 @@ function Legend() {
 }
 
 function SpotDetail({ spot, close, open, trends, subscribed, toggle }: { spot: Update; close: () => void; open: () => void; trends: () => void; subscribed: boolean; toggle: () => void }) {
-  const zone = zones[spot.zone], percent = occupancy[spot.level]
-  const peak = 9 + zone.bars.indexOf(Math.max(...zone.bars))
+  const zone = zones[spot.zone], percent = crowdPercent(spot), closed=closure(spot.zone)
+  const bars=Array.from({length:closesAt(spot.zone)-8},(_,i)=>predictedCrowd(spot.zone,Math.min(malaysiaTime().day,4),8+i))
+  const peak = 8 + bars.indexOf(Math.max(...bars))
   return <section className="rounded-[22px] border border-[#8a71ca] bg-[#5b3fa8] p-4 text-white">
     <div className="flex items-start justify-between gap-2"><div><h2 className="text-xl font-extrabold">{zone.name}</h2><p className="text-sm text-[#f0e9ff]">{zone.floor}</p></div><button className={`${iconButton} !border-white/30 !bg-black/15 !text-white`} onClick={close} aria-label="Close spot details"><Icon name="close" size={18} /></button></div>
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-2">{isLab(spot.zone)?<LabBadge zone={spot.zone}/>:<><Status level={spot.level} /><span className="text-sm font-bold">{percent}% full</span></>}</div>
-    {!isLab(spot.zone)&&<><div className="mt-2 h-2 overflow-hidden rounded-full bg-black/30" role="progressbar" aria-label="Current occupancy" aria-valuenow={percent}><div className="h-full rounded-full" style={{ width: `${percent}%`, background: colors[spot.level] }} /></div>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2"><SpotBadge spot={spot}/>{!closed&&!isLab(spot.zone)&&<span className="text-sm font-bold">{percent}% full</span>}</div>
+    {closed&&<p className="mt-2 text-sm font-semibold">{closed} · 0 seats free</p>}{!closed&&!isLab(spot.zone)&&<><div className="mt-2 h-2 overflow-hidden rounded-full bg-black/30" role="progressbar" aria-label="Current occupancy" aria-valuenow={percent}><div className="h-full rounded-full" style={{ width: `${percent}%`, background: colors[effectiveLevel(spot)] }} /></div>
     <div className="mt-3 flex flex-wrap justify-between gap-2 text-sm"><b>~{zone.capacity - Math.round(zone.capacity * percent / 100)} seats available</b><span>{relative(spot.time) === 'Just now' ? 'Updated just now' : `Updated ${relative(spot.time)}`}</span></div>
-    <div className="mt-4 rounded-xl bg-[#422c80] p-3"><p className="text-sm font-bold">Typical occupancy by hour</p><div className="mt-2 flex h-12 items-end gap-1.5" role="img" aria-label={`Historical occupancy from 9am to 6pm; peak at ${peak % 12 || 12}${peak >= 12 ? 'pm' : 'am'}`} >{zone.bars.map((bar, i) => <div key={i} className={`flex-1 rounded-t ${bar === Math.max(...zone.bars) ? 'bg-[#ffd080]' : 'bg-[#c9b8f5]'}`} style={{ height: `${bar}%` }} />)}</div><div className="mt-1 flex justify-between text-xs font-bold text-[#efebff]"><span>9am</span><span>12pm</span><span>3pm</span><span>6pm</span></div></div>
-    </>}{isLab(spot.zone)&&<><div className="mt-3 flex justify-between gap-2 text-sm"><b>{freeSeats(spot)??'—'} seats free</b><span className="text-xs">{spot.time===0?'Capacity estimate':'Reported estimate'}</span></div><p className="mt-2 text-xs">Access: {labInfo[spot.zone-labStart].access}</p><LabSchedule key={spot.zone} zone={spot.zone}/></>}<p className="mt-3 text-sm font-bold">Capacity: {zone.capacity} seats </p><div className="mt-2 flex flex-wrap gap-2">{zoneAmenities(spot.zone).map(a => <span key={a} className="rounded-full bg-black/20 px-2 py-1 text-xs">{a}</span>)}</div><label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={subscribed} onChange={toggle} />Notify me when available</label>{!isLab(spot.zone)&&<button className={`${secondary} mt-3 w-full`} onClick={trends}>View trends</button>}<button className={`${primary} mt-4`} disabled={isLab(spot.zone)&&labStatus(spot.zone,malaysiaTime().day,malaysiaTime().hour)==='In class'} onClick={open}><Icon name="plus" size={19} />Update This Spot</button>
+    <div className="mt-4 rounded-xl bg-[#422c80] p-3"><p className="text-sm font-bold">Typical occupancy by hour</p><div className="mt-2 flex h-12 items-end gap-1.5" role="img" aria-label={`Estimated occupancy during opening hours; peak at ${peak % 12 || 12}${peak >= 12 ? 'pm' : 'am'}`} >{bars.map((bar, i) => <div key={i} className={`flex-1 rounded-t ${bar === Math.max(...bars) ? 'bg-[#ffd080]' : 'bg-[#c9b8f5]'}`} style={{ height: `${bar}%` }} />)}</div><div className="mt-1 flex justify-between text-xs font-bold text-[#efebff]"><span>8am</span><span>12pm</span><span>3pm</span><span>{closesAt(spot.zone)===17?'5pm':'6pm'}</span></div></div>
+    </>}{isLab(spot.zone)&&<><div className="mt-3 flex justify-between gap-2 text-sm"><b>{freeSeats(spot)??'—'} seats free</b><span className="text-xs">{spot.time===0?'Capacity estimate':'Reported estimate'}</span></div><LabSchedule key={spot.zone} zone={spot.zone}/></>}<p className="mt-3 text-sm font-bold">Capacity: {zone.capacity} seats </p><p className="mt-1 text-sm">Mon–Fri · 8:00 AM – {closesAt(spot.zone)===17?'5:00 PM':'6:00 PM'}</p><div className="mt-2 flex flex-wrap gap-2">{zoneAmenities(spot.zone).map(a => <span key={a} className="rounded-full bg-black/20 px-2 py-1 text-xs">{a}</span>)}</div><label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={subscribed} onChange={toggle} />Notify me when available</label>{!isLab(spot.zone)&&<button className={`${secondary} mt-3 w-full`} onClick={trends}>View trends</button>}<button className={`${primary} mt-4`} disabled={!!closed||(isLab(spot.zone)&&currentLabStatus(spot.zone)==='In class')} onClick={open}><Icon name="plus" size={19} />Update This Spot</button>
   </section>
 }
 
@@ -389,7 +425,8 @@ function SubmitDialog({ initialZone, initialLevel, onClose, onCommit, outage, co
   const [checkInError,setCheckInError]=useState('')
   const completed=useRef(false)
   const remaining=Math.max(0,nextCheckInAt-clock)
-  const classInProgress=isLab(zone)&&labStatus(zone,malaysiaTime().day,malaysiaTime().hour)==='In class'
+  const classInProgress=isLab(zone)&&currentLabStatus(zone)==='In class'
+  const unavailable=!!closure(zone)||classInProgress
   useEffect(()=>{const id=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(id)},[])
   const [phase, setPhase] = useState<'form' | 'loading' | 'done'>('form')
   useEffect(() => {
@@ -430,14 +467,14 @@ function SubmitDialog({ initialZone, initialLevel, onClose, onCommit, outage, co
     objectUrl.current = null; setPhoto(null); setPhotoReady(false); setResult(r); setPhase('done')
   }
   const quickCheckIn=()=>{
-    if(phase!=='form'||completed.current||classInProgress)return
+    if(phase!=='form'||completed.current||unavailable)return
     if(nextCheckInAt>Date.now()){setClock(Date.now());setCheckInError('Please wait until your next check-in is available.');return}
     finish('Check-in')
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!photo || !photoReady || photoFailed || phase !== 'form' || completed.current || timer.current!==null) return
-    if(isLab(zone)&&labStatus(zone,malaysiaTime().day,malaysiaTime().hour)==='In class'){setPhotoError('This lab is scheduled for class. Choose another zone.');return}
+    if(closure(zone)||(isLab(zone)&&currentLabStatus(zone)==='In class')){setPhotoError('This location is currently unavailable.');return}
     setPhase('loading')
     timer.current = window.setTimeout(() => {timer.current=null;finish(outage ? 'Pending' : 'Verified')}, 2000)
   }
@@ -446,7 +483,7 @@ function SubmitDialog({ initialZone, initialLevel, onClose, onCommit, outage, co
     <div className="mb-4 flex items-center justify-between gap-2"><div><p className="text-xs font-extrabold tracking-widest text-lavender uppercase">Campus check-in</p><h2 id="submit-title" className="text-[26px] font-extrabold">Submit Update</h2></div><button type="button" className={iconButton} aria-label="Close update form" onClick={onClose}><Icon name="close" size={18} /></button></div>
     {phase === 'form' ? <form onSubmit={submit} className="space-y-4">
       <label className="block text-sm font-bold">Study zone<select autoFocus value={zone} onChange={e => setZone(Number(e.target.value))} className="mt-2 block min-h-11 w-full rounded-xl border border-edge bg-base px-3 text-sm">{zones.map((z,i) => activeZone(i)?<option value={i} key={z.name}>{z.name}</option>:null)}</select></label>
-      {isLab(zone)&&<div className="text-sm"><LabBadge zone={zone}/><p className="mt-1 text-muted">Check access with faculty staff before using a lab.</p></div>}<fieldset><legend className="text-sm font-bold">Crowd status</legend><div className="mt-2 grid grid-cols-3 gap-2">{levels.map(l => <label key={l} className={`flex min-h-11 cursor-pointer items-center justify-center gap-1 rounded-xl border text-sm font-bold has-focus-visible:outline-2 has-focus-visible:outline-offset-2 ${l === level ? 'border-lavender bg-[#382951]' : 'border-edge bg-base'}`}><input className="sr-only" type="radio" name="level" checked={l === level} onChange={() => setLevel(l)} /><span className="size-1.5 rounded-full" style={{ background: colors[l] }} />{l}</label>)}</div></fieldset>
+      {closure(zone)?<p className="text-sm text-muted">Closed · {closure(zone)}</p>:isLab(zone)?<LabBadge zone={zone}/>:null}<fieldset><legend className="text-sm font-bold">Crowd status</legend><div className="mt-2 grid grid-cols-3 gap-2">{levels.map(l => <label key={l} className={`flex min-h-11 cursor-pointer items-center justify-center gap-1 rounded-xl border text-sm font-bold has-focus-visible:outline-2 has-focus-visible:outline-offset-2 ${l === level ? 'border-lavender bg-[#382951]' : 'border-edge bg-base'}`}><input className="sr-only" type="radio" name="level" checked={l === level} onChange={() => setLevel(l)} /><span className="size-1.5 rounded-full" style={{ background: colors[l] }} />{l}</label>)}</div></fieldset>
       <label className="block text-sm font-bold">Note <span className="font-normal text-muted">(optional)</span><input value={note} onChange={e => setNote(e.target.value)} placeholder="Anything others should know?" maxLength={120} className="mt-2 block min-h-11 w-full rounded-xl border border-edge bg-base px-3 text-sm placeholder:text-muted" /></label>
       <div>
         <p className="mb-2 text-sm font-bold">Study-area photo</p>
@@ -463,7 +500,7 @@ function SubmitDialog({ initialZone, initialLevel, onClose, onCommit, outage, co
         {photoError && <p role="alert" className="mt-2 text-sm text-[#ffa1a8]">{photoError}</p>}
       </div>
       {showConsent && <section role="group" aria-label="Photo privacy consent" className={panel + ' p-4 space-y-3'}><h3 className="font-extrabold">Photo privacy consent</h3><p className="text-sm">Your photo is only used to estimate how crowded the zone is and is deleted right after analysis. Please avoid capturing faces. (PDPA 2010)</p><label className="flex gap-2 text-sm"><input type="checkbox" checked={agree} onChange={e=>setAgree(e.target.checked)}/>I understand and agree</label><button type="button" className={primary} disabled={!agree} onClick={()=>{grant();setShowConsent(false);photoInput.current?.click()}}>Continue</button><button type="button" className={secondary} onClick={()=>setShowConsent(false)}>Cancel</button></section>}
-      <p className="text-xs text-muted">Choose a photo of the selected study area. Photo verification runs locally in prototype mode.</p><div className="space-y-1.5"><button type="button" className={secondary + ' w-full disabled:opacity-50 disabled:cursor-not-allowed'} disabled={classInProgress||remaining>0} onClick={quickCheckIn}>{remaining>0?<><Icon name="clock" size={16}/> Next check-in in {cooldownLabel(remaining)}</>:'Quick check-in (no photo) · +5 pts'}</button><p className="text-xs text-muted text-center">One quick check-in per hour across all locations.</p>{checkInError&&remaining===0&&<p role="alert" className="text-xs text-[#ffa1a8]">{checkInError}</p>}</div><button className={primary} disabled={!photo||!photoReady||photoFailed||classInProgress}><Icon name="spark" size={18} />Analyze &amp; Submit</button>
+      <p className="text-xs text-muted">Choose a photo of the selected study area. Photo verification runs locally in prototype mode.</p><div className="space-y-1.5"><button type="button" className={secondary + ' w-full disabled:opacity-50 disabled:cursor-not-allowed'} disabled={unavailable||remaining>0} onClick={quickCheckIn}>{remaining>0?<><Icon name="clock" size={16}/> Next check-in in {cooldownLabel(remaining)}</>:'Quick check-in (no photo) · +5 pts'}</button><p className="text-xs text-muted text-center">One quick check-in per hour across all locations.</p>{checkInError&&remaining===0&&<p role="alert" className="text-xs text-[#ffa1a8]">{checkInError}</p>}</div><button className={primary} disabled={!photo||!photoReady||photoFailed||unavailable}><Icon name="spark" size={18} />Analyze &amp; Submit</button>
     </form> : phase === 'loading' ? <div role="status" tabIndex={-1} data-phase-focus className="flex min-h-48 flex-col items-center justify-center gap-3 text-center"><span className="size-10 animate-spin rounded-full border-[3px] border-[#4e3b6c] border-t-lavender" /><p className="font-bold">AI VLM analyzing photo...</p><p className="text-sm text-muted">Simulating a photo verification.</p></div> : <div tabIndex={-1} data-phase-focus><div className="rounded-[18px] border border-[#8271b5] bg-[#35264f] p-4"><span className="mb-3 grid size-10 place-items-center rounded-full " style={{background:result === "Verified" || result === "Check-in" ? "#78e4b1" : "#ffa1a8",color:"#251640"}}><Icon name={result === "Verified" || result === "Check-in" ? "check" : "clock"} /></span><h3 className="font-extrabold">{result}: {zones[zone].name}</h3>{result === 'Verified' ? <><p>~{detected} students detected, {zones[zone].capacity-detected} empty seats.</p><p className="text-lavender font-bold">+20 points earned!</p><p>🔒 Photo deleted after analysis</p></> : result === 'Unverified' ? <p className="text-[#ffa1a8]">Couldn't verify this photo – it doesn't look like {zones[zone].name}. No points awarded.</p> : result === 'Pending' ? <p>AI analysis is busy. Your report is saved as Pending and will be checked soon.</p> : <p>Check-in · +5 pts</p>}</div><button type="button" className={`${primary} mt-4`} onClick={onClose}>Done</button></div>}
   </dialog>
 }
@@ -489,13 +526,13 @@ export default function App() {
   const [subscribed,setSubscribed] = useState<number[]>([]), [trendZone,setTrendZone] = useState(1)
   const [unread,setUnread] = useState(2), [banner,setBanner] = useState(false), [toast,setToast] = useState('')
   const [alerts,setAlerts] = useState(['Student Lounge is now Low – seats available!'])
-  useEffect(()=>{if(auth !== 'student' || page !== 'home' || !prefs[0]) return; const id=window.setTimeout(()=>setBanner(true),5000); return ()=>{window.clearTimeout(id);setBanner(false)}},[auth,page,prefs[0]])
+  useEffect(()=>{if(auth !== 'student' || page !== 'home' || !prefs[0] || closure(0)) return; const id=window.setTimeout(()=>{if(!closure(0))setBanner(true)},5000); return ()=>{window.clearTimeout(id);setBanner(false)}},[auth,page,prefs[0]])
   useEffect(()=>{if(!toast)return;const id=window.setTimeout(()=>setToast(''),3500);return ()=>window.clearTimeout(id)},[toast])
   const currentTime=malaysiaTime()
-  const matches = zones.map((z,i)=>({z,i})).filter(({z,i})=>activeZone(i)&&(z.name+' '+z.floor).toLowerCase().includes(query.toLowerCase().trim()) && activeFilters.every(filter=>filter==='Low crowd'?(!isLab(i)||spots[i].time>0)&&spots[i].level==='Low'&&(!isLab(i)||labStatus(i,currentTime.day,currentTime.hour)==='No scheduled class'):filter==='Computer labs'?isComputerLab(i):filter==='Lecture & meeting rooms'?isLab(i)&&!isComputerLab(i):filter==='No scheduled class'?isLab(i)&&labStatus(i,currentTime.day,currentTime.hour)==='No scheduled class':zoneAmenities(i).includes(filter==='Has power sockets'?'Sockets':filter))).map(x=>x.i)
+  const matches = zones.map((z,i)=>({z,i})).filter(({z,i})=>activeZone(i)&&(z.name+' '+z.floor).toLowerCase().includes(query.toLowerCase().trim()) && activeFilters.every(filter=>filter==='Low crowd'?!closure(i,currentTime)&&(!isLab(i)||spots[i].time>0)&&effectiveLevel(spots[i],currentTime)==='Low'&&(!isLab(i)||currentLabStatus(i,currentTime)==='No scheduled class'):filter==='Computer labs'?isComputerLab(i):filter==='Lecture & meeting rooms'?isLab(i)&&!isComputerLab(i):filter==='No scheduled class'?isLab(i)&&currentLabStatus(i,currentTime)==='No scheduled class':zoneAmenities(i).includes(filter==='Has power sockets'?'Sockets':filter))).map(x=>x.i)
   const filterSelected=(f:string)=>f==='All'?activeFilters.length===0:activeFilters.includes(f)
   const toggleFilter=(f:string)=>{setActiveFilters(prev=>f==='All'?[]:prev.includes(f)?prev.filter(v=>v!==f):[...prev,f]);setSelected(null)}
-  const openPrompt=()=>{setBanner(false);setSubmit(2);setUnread(n=>Math.max(0,n-1))}
+  const openPrompt=()=>{setBanner(false);if(closure(2)){setToast('Campus is closed.');return}setSubmit(2);setUnread(n=>Math.max(0,n-1))}
   const logout=()=>{setAuth('login');setConsent(false);setOutage(false);setSubmit(null);setMenu(false);setPage('home');setToast('');setSubscribed([])}
   const [now, setNow] = useState(() => new Date())
   const content = useRef<HTMLElement>(null)
@@ -511,6 +548,7 @@ export default function App() {
     window.requestAnimationFrame(() => detail.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' }))
   }
   const commit = (update: Update):boolean => {
+    if(closure(update.zone)||(isLab(update.zone)&&currentLabStatus(update.zone)==='In class')){setToast('This location is currently unavailable.');return false}
     // Re-read persisted records before awarding points, including across tabs.
     const stored=readAccounts()
     const saved=stored[email]?.history??[]
@@ -528,14 +566,14 @@ export default function App() {
     badges: ['Badges & Achievements', 'Earn badges by sharing updates.'], history: ['Your Update History', 'Your campus check-ins and reports.'],
     settings: ['Profile & Settings', 'Your student profile and preferences.'], notifications:['Notifications','Campus updates and availability alerts.'], trends:[zones[trendZone].name+' Trends','Typical crowd levels'],
   }
-  const openCount = spots.filter(s => publicZone(s.zone)&&s.level === 'Low').length
+  const openCount = spots.filter(s => publicZone(s.zone)&&!closure(s.zone)&&effectiveLevel(s)==='Low').length
   const publicCount=zones.filter((_,i)=>publicZone(i)).length
   const scheduledCount=zones.filter((_,i)=>activeZone(i)&&isLab(i)).length
   let body: ReactNode
   if (page === 'home') {
     body = <>
       <div className="mb-5">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-extrabold tracking-[.19em] text-lavender uppercase">UM · FCSIT</p><span className="inline-flex items-center gap-1.5 rounded-full border border-[#3e534b] bg-[#1b2b25] px-2.5 py-1 text-xs font-bold text-[#9bf1c1]"><span className="size-1.5 rounded-full bg-current shadow-[0_0_7px_currentColor]" />Live campus</span></div>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-extrabold tracking-[.19em] text-lavender uppercase">UM · FCSIT</p><span className="inline-flex items-center gap-1.5 rounded-full border border-[#3e534b] bg-[#1b2b25] px-2.5 py-1 text-xs font-bold text-[#9bf1c1]"><span className="size-1.5 rounded-full bg-current shadow-[0_0_7px_currentColor]" />{closure(0)?`Campus closed · ${closure(0)}`:"Live campus"}</span></div>
         <h1 className="text-[clamp(27px,8.5vw,35px)] leading-[1.13] font-extrabold tracking-[-.045em]">Welcome, <span className="text-lavender">{name}.</span></h1>
         <button onClick={() => setSubmit(defaultZone)} className="mt-2 inline-flex min-h-11 max-w-full items-center gap-2 rounded-xl border border-[#594136] bg-[#2a211e] px-2.5 text-left text-sm leading-tight font-semibold text-[#ffd098]"><Icon name="bolt" size={15} />Update now to stay on the leaderboard!</button>
       </div>
@@ -548,7 +586,7 @@ export default function App() {
     </>
   } else {
     body = <><PageTitle title={titles[page][0]} subtitle={titles[page][1]} goBack={() => { if(page==='trends'){navigate('map');select(trendZone)}else navigate('home') }} />
-      {page === 'map' && <><input aria-label="Search study spots" placeholder="Search study spots" className={field} value={query} onChange={e=>{setQuery(e.target.value);setSelected(null)}}/><p className="mt-3 text-xs text-muted">Select multiple characteristics · matches all selected filters</p><div className="my-3 flex flex-wrap gap-2">{filters.map(f=><button key={f} aria-pressed={filterSelected(f)} className={secondary+(filterSelected(f)?' !bg-[#5b3fa8] !text-white':'')} onClick={()=>toggleFilter(f)}>{f}</button>)}</div><div className="overflow-hidden rounded-[19px] border border-[#534664]"><CampusMap spots={spots} selected={selected} onSelect={select} full matches={matches} /><Legend /></div><div ref={detail} className="mt-3">{selected === null ? <div className={`${panel} flex items-center gap-3 p-4 text-sm text-muted`}><Icon name="pin" size={19} />Choose a study spot or select a block.</div> : <SpotDetail spot={spots[selected]} close={() => setSelected(null)} open={() => setSubmit(selected)} trends={()=>{setTrendZone(selected);navigate('trends')}} subscribed={subscribed.includes(selected)} toggle={()=>{const on=!subscribed.includes(selected);setSubscribed(prev=>on?[...prev,selected]:prev.filter(i=>i!==selected));if(on)setToast("You'll be alerted when "+zones[selected].name+" is free")}} />}</div><h2 className="mt-4 mb-1 font-bold">Matching study spots ({matches.length})</h2>{matches.length===0 && <p className="text-muted">No matching study spots.</p>}{matches.map(i=><button key={i} className={panel+' mb-2 w-full p-3 text-left'} onClick={()=>select(i)}><b>{zones[i].name}</b><div className="mt-2 flex min-h-8 items-center justify-between gap-2">{isLab(i)?<LabBadge zone={i}/>:<Status level={spots[i].level}/>}<span className="shrink-0 text-right text-sm font-semibold tabular-nums">{freeSeats(spots[i])===null?'—':freeSeats(spots[i])} seats free</span></div></button>)}</>}
+      {page === 'map' && <><input aria-label="Search study spots" placeholder="Search study spots" className={field} value={query} onChange={e=>{setQuery(e.target.value);setSelected(null)}}/><p className="mt-3 text-xs text-muted">Select multiple characteristics · matches all selected filters</p><div className="my-3 flex flex-wrap gap-2">{filters.map(f=><button key={f} aria-pressed={filterSelected(f)} className={secondary+(filterSelected(f)?' !bg-[#5b3fa8] !text-white':'')} onClick={()=>toggleFilter(f)}>{f}</button>)}</div><div className="overflow-hidden rounded-[19px] border border-[#534664]"><CampusMap spots={spots} selected={selected} onSelect={select} full matches={matches} /><Legend /></div><div ref={detail} className="mt-3">{selected === null ? <div className={`${panel} flex items-center gap-3 p-4 text-sm text-muted`}><Icon name="pin" size={19} />Choose a study spot or select a block.</div> : <SpotDetail spot={spots[selected]} close={() => setSelected(null)} open={() => setSubmit(selected)} trends={()=>{setTrendZone(selected);navigate('trends')}} subscribed={subscribed.includes(selected)} toggle={()=>{const on=!subscribed.includes(selected);setSubscribed(prev=>on?[...prev,selected]:prev.filter(i=>i!==selected));if(on)setToast("You'll be alerted when "+zones[selected].name+" is free")}} />}</div><h2 className="mt-4 mb-1 font-bold">Matching study spots ({matches.length})</h2>{matches.length===0 && <p className="text-muted">No matching study spots.</p>}{matches.map(i=><button key={i} className={panel+' mb-2 w-full p-3 text-left'} onClick={()=>select(i)}><b>{zones[i].name}</b><div className="mt-2 flex min-h-8 items-center justify-between gap-2"><SpotBadge spot={spots[i]}/><span className="shrink-0 text-right text-sm font-semibold tabular-nums">{freeSeats(spots[i])===null?'—':freeSeats(spots[i])} seats free</span></div></button>)}</>}
       {page === 'leaderboard' && <Leaderboard ranking={ranking} />}
       {page === 'badges' && <Badges history={history} points={points} />}
       {page === 'history' && <History history={history} />}
@@ -570,7 +608,7 @@ export default function App() {
         {menu && <nav id="site-nav" aria-label="Main navigation" className="absolute top-full right-3 left-3 mt-2 space-y-1 rounded-[18px] border border-[#665483] bg-[#242031] p-2 shadow-2xl">{routes.map(r => <button key={r.id} aria-current={page === r.id ? 'page' : undefined} onClick={() => navigate(r.id)} className={`flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-bold hover:bg-[#3e3154] ${page === r.id ? 'bg-[#3e3154] text-lavender' : 'text-ink'}`}><Icon name={r.icon} size={18} /><span className="flex-1">{r.label}</span><Icon name="chevron" size={15} /></button>)}</nav>}
       </header> : <header className="flex items-center gap-2 px-5 pb-3 border-b border-edge"><span className="grid size-9 place-items-center rounded-xl bg-lavender text-[#342153]"><Icon name="pin"/></span><b className="text-xl">Spot<span className="text-lavender">FSKTM</span></b>{auth==="admin" && <span className="ml-auto rounded-full bg-[#49366b] px-3 py-1 text-xs font-bold">Admin</span>}</header>}
       {menu && <div className="absolute inset-0 z-10 bg-black/50" onClick={() => { setMenu(false); menuButton.current?.focus() }} aria-hidden="true" />}
-      {banner && auth==='student' && page==='home' && <div className="absolute top-24 left-3 right-3 z-30 rounded-xl bg-[#49366b] p-3 shadow-xl" role="status" style={{animation:'spot-slide .25s ease-out'}}><style>{'@keyframes spot-slide{from{transform:translateY(-40px);opacity:0}to{transform:translateY(0);opacity:1}}'}</style><p className="text-sm">Logtech Room hasn't been updated in 30 mins. Are you nearby?</p><div className="mt-2 flex gap-2"><button className={secondary} onClick={openPrompt}>Update</button><button className={secondary} onClick={()=>setBanner(false)}>Dismiss</button></div></div>}
+      {banner && auth==='student' && page==='home' && !closure(0) && <div className="absolute top-24 left-3 right-3 z-30 rounded-xl bg-[#49366b] p-3 shadow-xl" role="status" style={{animation:'spot-slide .25s ease-out'}}><style>{'@keyframes spot-slide{from{transform:translateY(-40px);opacity:0}to{transform:translateY(0);opacity:1}}'}</style><p className="text-sm">Logtech Room hasn't been updated in 30 mins. Are you nearby?</p><div className="mt-2 flex gap-2"><button className={secondary} onClick={openPrompt}>Update</button><button className={secondary} onClick={()=>setBanner(false)}>Dismiss</button></div></div>}
       {toast && <div role="status" className="absolute bottom-8 left-3 right-3 z-40 rounded-xl bg-[#49366b] p-3 text-center shadow-xl">{toast}</div>}
       <main ref={content} className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] px-4 pt-4 pb-4 sm:px-5">{auth==='student' ? body : auth==='admin' ? <Admin history={[...(accounts[demoEmail]?.history??initialHistory).map(u=>({...u,contributor:demoEmail})),...Object.entries(accounts).filter(([mail])=>mail!==demoEmail).flatMap(([mail,a])=>a.history.map(u=>({...u,contributor:mail})))]} logout={logout} notify={setToast}/> : auth==='staff-login'?<StaffLogin back={()=>setAuth('login')} success={()=>setAuth('admin')}/>:<Auth register={auth==='register'} change={()=>setAuth(auth==='register'?'login':'register')} staff={()=>setAuth('staff-login')} accounts={accounts} success={loginStudent}/>}</main>
       <div aria-hidden="true" className="grid min-h-[19px] shrink-0 place-items-center pb-[env(safe-area-inset-bottom)]"><span className="h-1 w-[112px] rounded-full bg-[#77717f]" /></div>
@@ -590,9 +628,11 @@ function StaffLogin({back,success}:{back:()=>void;success:()=>void}){
  return <section className="pt-8"><PageTitle title="Staff login" subtitle="FCSIT Management portal" goBack={back}/><form onSubmit={submit} noValidate className={panel+' p-4 space-y-4'}><label className="block text-sm font-bold">Staff email<input className={field} type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="Staff email"/></label><label className="block text-sm font-bold">SpotFSKTM password<input className={field} type={show?'text':'password'} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label><button type="button" className={secondary} onClick={()=>setShow(v=>!v)}>{show?'Hide':'Show'} password</button>{error&&<p role="alert" className="text-[#ffa1a8] text-sm">{error}</p>}<button className={primary}>Log in as staff</button></form><button className={secondary+' mt-3 w-full'} onClick={back}>Back to student login</button></section>
 }
 function Trends({zone}:{zone:number}){
- const [day,setDay]=useState(0);const hours=Array.from({length:13},(_,i)=>8+i)
- const values=hours.map((h,i)=>Math.max(10,Math.min(98,(i===0?18:i>10?25:zones[zone].bars[i-1])+((day*7+zone*3+i*5)%13-6))))
- return <section className="space-y-4"><div className="flex gap-1">{['Mon','Tue','Wed','Thu','Fri'].map((d,i)=><button key={d} aria-pressed={i===day} className={secondary+(i===day?' !bg-[#5b3fa8] !text-white':'')} onClick={()=>setDay(i)}>{d}</button>)}</div><div className={panel+' p-4'}><h2 className="font-bold">Average crowd level</h2><div className="mt-4 flex h-40 items-end gap-1">{values.map((v,i)=><div key={i} title={hours[i]+':00 · '+v+'%'} className="flex-1 rounded-t" style={{height:v+'%',background:colors[v<40?'Low':v<75?'Moderate':'Crowded']}}/>)}</div><div className="flex justify-between text-xs text-muted"><span>8am</span><span>12pm</span><span>4pm</span><span>8pm</span></div><Legend/></div><div className={panel+' p-4'}><b className="text-[#78e4b1]">Best time to study: 9am–10am (usually Low)</b><p className="mt-2 text-[#ffd080]">Peak: 12pm–2pm</p></div><p className="text-xs text-muted">Historical occupancy estimates.</p></section>
+ const [day,setDay]=useState(0);const hours=Array.from({length:closesAt(zone)-8},(_,i)=>8+i)
+ const values=hours.map(h=>predictedCrowd(zone,day,h))
+ const fmt=(h:number)=>String(h).padStart(2,'0')+':00'
+ const best=hours[values.indexOf(Math.min(...values))],peak=hours[values.indexOf(Math.max(...values))]
+ return <section className="space-y-4"><div className="flex gap-1">{['Mon','Tue','Wed','Thu','Fri'].map((d,i)=><button key={d} aria-pressed={i===day} className={secondary+(i===day?' !bg-[#5b3fa8] !text-white':'')} onClick={()=>setDay(i)}>{d}</button>)}</div><div className={panel+' p-4'}><h2 className="font-bold">Average crowd level</h2><div className="mt-4 flex h-40 items-end gap-1">{values.map((v,i)=><div key={i} title={hours[i]+':00 · '+v+'%'} className="flex-1 rounded-t" style={{height:v+'%',background:colors[v<40?'Low':v<75?'Moderate':'Crowded']}}/>)}</div><div className="flex justify-between text-xs text-muted"><span>8am</span><span>12pm</span><span>3pm</span><span>{closesAt(zone)===17?'5pm':'6pm'}</span></div><Legend/></div><div className={panel+' p-4'}>{holidayDates.has(weekDate(day))?<b>Closed · Public holiday</b>:<><b className="text-[#78e4b1]">Best time to study: {fmt(best)}–{fmt(best+1)}</b><p className="mt-2 text-[#ffd080]">Peak: {fmt(peak)}–{fmt(peak+1)}</p>{day===4&&<p className="mt-2 text-sm text-muted">Friday is typically quieter.</p>}</>}</div><p className="text-xs text-muted">Historical occupancy estimates.</p></section>
 }
 function makeMetrics(rows:Update[],occupancy:Record<Level,number>,localHour:(time:number)=>number) {
   const observed=rows.filter(u=>!u.result||u.result==='Verified'||u.result==='Check-in')
